@@ -5,7 +5,9 @@ import cv2
 import os 
 import kagglehub
 
-def load_data(data_dir, img_size=(128, 128)):
+model_name = "best_soldier_detection_model.keras" 
+
+def load_data(data_dir, img_size=(100, 100)):
     images = []
     labels = []
 
@@ -39,7 +41,7 @@ def create_data_splits(images, labels, train_ratio=0.7, val_ratio=0.15):
 
     train_idx = indices[:n_train]
     val_idx = indices[n_train:n_train + n_val]
-    test_idx = indices[n_train + n_val]
+    test_idx = indices[n_train + n_val:]
 
     return (images[train_idx], labels[train_idx],
             images[val_idx], labels[val_idx],
@@ -69,10 +71,14 @@ def create_model(input_shape, num_classes):
 
     return model
 
-def setup_training(model, initial_lr=1e-3):
+def setup_training(model, initial_lr=1e-4):
 
     optimizer = tf.keras.optimizers.Adam(
-        learning_rate=initial_lr
+        learning_rate=initial_lr,
+        beta_1=0.9,
+        beta_2=0.999,
+        epsilon=1e-7
+
     )
 
     model.compile(
@@ -105,7 +111,7 @@ def train_model(model, train_data, val_data, epochs=100):
             verbose=1
         ),
         tf.keras.callbacks.ModelCheckpoint(
-            'best_model.keras',
+            model_name,
             save_best_only=True,
             monitor='val_accuracy',
             verbose=1
@@ -113,12 +119,13 @@ def train_model(model, train_data, val_data, epochs=100):
     ]
 
     datagen = tf.keras.preprocessing.image.ImageDataGenerator(
-        rotation_range=5,
-        width_shift_range=0.05,
-        height_shift_range=0.05,
-        shear_range=0.05,
+        rotation_range=20, #was 5 but its 20 now due to limited nature of dataset
+        width_shift_range=0.2, #was 0.05
+        height_shift_range=0.2, #was 0.05
+        shear_range=0.15, #was 0.05
         zoom_range=0.05,
-        horizontal_flip=0.05,
+        horizontal_flip=True,
+        brightness_range=[0.8, 1.2],
         fill_mode='nearest'
     )
 
@@ -134,7 +141,7 @@ def train_model(model, train_data, val_data, epochs=100):
 
     return history
 
-def predict_class(model, img, class_names, img_size=(128, 128)):
+def predict_class(model, img, class_names, img_size=(100, 100)):
 
     img_resized = cv2.resize(img, img_size)
     img_norm = img_resized.astype(np.float32) / 255.0
@@ -154,10 +161,19 @@ def main():
     np.random.seed(42)
     tf.random.set_seed(42)
 
-    data_dir = kagglehub.dataset_download("")
+    data_dir = kagglehub.dataset_download("doloressamantha/camouflaged-soldier-dataset")
+
+    print(f"Dataset downloaded to: {data_dir}")
+    print(f"Contents: {os.listdir(data_dir)}")
 
     print("Loading data...")
-    images, labels, class_mapping = load_data(data_dir, img_size=(128, 128))
+    train_dir = os.path.join(data_dir, 'ssoldier dataset')
+    print(f"Train dir: {train_dir}")
+    print(f"Train dir exists: {os.path.exists(train_dir)}")
+    if os.path.exists(train_dir):
+        print(f"Train dir contents: {os.listdir(train_dir)}")
+    
+    images, labels, class_mapping = load_data(train_dir, img_size=(100, 100))
     print(f"Loaded {len(images)} images with {len(class_mapping)} classes")
     print(f"Classes: {list(class_mapping.keys())}")
 
@@ -169,7 +185,7 @@ def main():
     num_classes = len(class_mapping)
 
     print("Creating model...")
-    model = create_model((128, 128, 3), num_classes)
+    model = create_model((100, 100, 3), num_classes)
     model.summary()
 
     model = setup_training(model, initial_lr=1e-3)
