@@ -4,10 +4,9 @@ from pathlib import Path
 import cv2
 import os 
 import kagglehub
+from sklearn.model_selection import train_test_split
 
-model_name = "best_soldier_detection_model.keras" 
-
-def load_data(data_dir, img_size=(100, 100)):
+def load_data(data_dir, img_size=(150, 150)):  
     images = []
     labels = []
 
@@ -32,60 +31,71 @@ def preprocess_data(images):
     images = images.astype(np.float32) / 255.0
     return images
 
-def create_data_splits(images, labels, train_ratio=0.7, val_ratio=0.15):
-    n_samples = len(images)
-    n_train = int(n_samples * train_ratio)
-    n_val = int(n_samples * val_ratio)
-
-    indices = np.random.permutation(n_samples)
-
-    train_idx = indices[:n_train]
-    val_idx = indices[n_train:n_train + n_val]
-    test_idx = indices[n_train + n_val:]
-
-    return (images[train_idx], labels[train_idx],
-            images[val_idx], labels[val_idx],
-            images[test_idx], labels[test_idx])
-
-def create_model(input_shape, num_classes):
+def create_simple_model(input_shape, num_classes):
+    
     model = tf.keras.Sequential([
+        # First conv block
         tf.keras.layers.Conv2D(32, (3,3), activation='relu', padding='same', input_shape=input_shape),
         tf.keras.layers.BatchNormalization(),
-        tf.keras.layers.MaxPooling2D(2, 2),
-
-        tf.keras.layers.Conv2D(64, (3,3), activation='relu', padding='same'),
-        tf.keras.layers.BatchNormalization(),
-        tf.keras.layers.MaxPooling2D(2, 2),
-
-        tf.keras.layers.Conv2D(128, (3,3), activation='relu', padding='same'),
+        tf.keras.layers.Conv2D(32, (3,3), activation='relu', padding='same'),
         tf.keras.layers.BatchNormalization(),
         tf.keras.layers.MaxPooling2D(2, 2),
         tf.keras.layers.Dropout(0.2),
-
-        tf.keras.layers.Flatten(),
-        tf.keras.layers.Dense(256, activation='relu'),
+        
+        # Second conv block
+        tf.keras.layers.Conv2D(64, (3,3), activation='relu', padding='same'),
         tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.Conv2D(64, (3,3), activation='relu', padding='same'),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.MaxPooling2D(2, 2),
+        tf.keras.layers.Dropout(0.3),
+        
+        # Third conv block
+        tf.keras.layers.Conv2D(128, (3,3), activation='relu', padding='same'),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.MaxPooling2D(2, 2),
+        tf.keras.layers.Dropout(0.3),
+        
+        # Dense layers
+        tf.keras.layers.Flatten(),
+        tf.keras.layers.Dense(128, activation='relu'),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.Dropout(0.4),
+        tf.keras.layers.Dense(num_classes, activation='softmax')
+    ])
+    
+    return model
+
+def create_transfer_model(input_shape, num_classes):
+    
+    base_model = tf.keras.applications.MobileNetV2(
+        include_top=False,
+        weights='imagenet',
+        input_shape=input_shape,
+        pooling='avg'
+    )
+    
+    # Freeze base model
+    base_model.trainable = False
+    
+    model = tf.keras.Sequential([
+        base_model,
+        tf.keras.layers.Dropout(0.3),
+        tf.keras.layers.Dense(64, activation='relu'),
         tf.keras.layers.Dropout(0.3),
         tf.keras.layers.Dense(num_classes, activation='softmax')
     ])
+    
+    return model, base_model
 
-    return model
-
-def setup_training(model, initial_lr=1e-4):
-
+def setup_training(model, initial_lr=3e-4): 
     optimizer = tf.keras.optimizers.Adam(
-        learning_rate=initial_lr,
-        beta_1=0.9,
-        beta_2=0.999,
-        epsilon=1e-7
-
+        learning_rate=initial_lr
     )
 
     model.compile(
         optimizer=optimizer,
-        loss = tf.keras.losses.SparseCategoricalCrossentropy(
-            from_logits=False
-        ),
+        loss='sparse_categorical_crossentropy',
         metrics=['accuracy']
     )
 
@@ -96,43 +106,45 @@ def train_model(model, train_data, val_data, epochs=100):
     x_val, y_val = val_data
 
     lr_scheduler = tf.keras.callbacks.ReduceLROnPlateau(
-        monitor='val_accuracy',
+        monitor='val_loss',  
         factor=0.5,
-        patience=3,
-        min_lr=1e-6,
+        patience=7,
+        min_lr=1e-7,
         verbose=1
     )
 
     callbacks = [
         tf.keras.callbacks.EarlyStopping(
-            monitor='val_accuracy',
-            patience=8,
+            monitor='val_loss',  
+            patience=20,
             restore_best_weights=True,
-            verbose=1
+            verbose=1,
+            mode='min'
         ),
         tf.keras.callbacks.ModelCheckpoint(
-            model_name,
+            'best_model.keras',
             save_best_only=True,
-            monitor='val_accuracy',
-            verbose=1
-        ), lr_scheduler
+            monitor='val_loss',
+            verbose=1,
+            mode='min'
+        ), 
+        lr_scheduler
     ]
 
+    # LIGHTER augmentation to start
     datagen = tf.keras.preprocessing.image.ImageDataGenerator(
-        rotation_range=20, #was 5 but its 20 now due to limited nature of dataset
-        width_shift_range=0.2, #was 0.05
-        height_shift_range=0.2, #was 0.05
-        shear_range=0.15, #was 0.05
-        zoom_range=0.05,
+        rotation_range=15,
+        width_shift_range=0.1,
+        height_shift_range=0.1,
+        zoom_range=0.1,
         horizontal_flip=True,
-        brightness_range=[0.8, 1.2],
         fill_mode='nearest'
     )
 
     datagen.fit(x_train)
 
     history = model.fit(
-         datagen.flow(x_train, y_train, batch_size=32, shuffle=True),
+         datagen.flow(x_train, y_train, batch_size=16, shuffle=True),  
          epochs=epochs,
          validation_data=(x_val, y_val),
          callbacks=callbacks,
@@ -141,76 +153,106 @@ def train_model(model, train_data, val_data, epochs=100):
 
     return history
 
-def predict_class(model, img, class_names, img_size=(100, 100)):
-
-    img_resized = cv2.resize(img, img_size)
-    img_norm = img_resized.astype(np.float32) / 255.0
-    logits = model.predict(np.expand_dims(img_norm, 0), verbose=0)
-    class_idx = tf.argmax(logits[0]).numpy()
-
-    return class_names[class_idx]
-
-def decision(data_name):
-    if data_name == 'camouflage':
-        print("Cammo")
-    else: 
-        print('non-cammo')
-
 def main():
-
     np.random.seed(42)
     tf.random.set_seed(42)
 
     data_dir = kagglehub.dataset_download("doloressamantha/camouflaged-soldier-dataset")
+    actual_data_dir = os.path.join(data_dir, 'ssoldier dataset')
 
-    print(f"Dataset downloaded to: {data_dir}")
-    print(f"Contents: {os.listdir(data_dir)}")
+    print("\nLoading data at 150x150...")
+    images, labels, class_mapping = load_data(actual_data_dir, img_size=(150, 150))
+    print(f"Loaded {len(images)} images")
+    print(f"Classes: {class_mapping}")
 
-    print("Loading data...")
-    train_dir = os.path.join(data_dir, 'ssoldier dataset')
-    print(f"Train dir: {train_dir}")
-    print(f"Train dir exists: {os.path.exists(train_dir)}")
-    if os.path.exists(train_dir):
-        print(f"Train dir contents: {os.listdir(train_dir)}")
-    
-    images, labels, class_mapping = load_data(train_dir, img_size=(100, 100))
-    print(f"Loaded {len(images)} images with {len(class_mapping)} classes")
-    print(f"Classes: {list(class_mapping.keys())}")
-
+    # Preprocess
     images = preprocess_data(images)
+    
+    # Split data
+    x_temp, x_test, y_temp, y_test = train_test_split(
+        images, labels, test_size=0.15, random_state=42, stratify=labels
+    )
+    x_train, x_val, y_train, y_val = train_test_split(
+        x_temp, y_temp, test_size=0.176, random_state=42, stratify=y_temp
+    )
 
-    x_train, y_train, x_val, y_val, x_test, y_test = create_data_splits(images, labels)
-    print(f"Train: {len(x_train)}, Val: {len(x_val)}, Test: {len(x_test)}")
+    print(f"\nTrain: {len(x_train)}, Val: {len(x_val)}, Test: {len(x_test)}")
 
     num_classes = len(class_mapping)
 
-    print("Creating model...")
-    model = create_model((100, 100, 3), num_classes)
+    # TRY TRANSFER LEARNING FIRST
+    print("\n" + "="*60)
+    print("OPTION 1: TRANSFER LEARNING (RECOMMENDED)")
+    print("="*60)
+    
+    model, base_model = create_transfer_model((150, 150, 3), num_classes)
     model.summary()
-
+    
     model = setup_training(model, initial_lr=1e-3)
-
-    print("Training model...")
+    
+    print("\nTraining with transfer learning...")
     history = train_model(
         model,
         (x_train, y_train),
         (x_val, y_val),
-        epochs=100
+        epochs=50
     )
 
-    #evaluate
-    print("\n Evaluation on test set...")
+    # Evaluate
     test_loss, test_accuracy = model.evaluate(x_test, y_test, verbose=0)
-    print(f"Test Loss: {test_loss:.4f}")
-    print(f"Test Accuracy: {test_accuracy:.4f}")
-
-    #example inference
-    sample_img = x_test[0]
-    predicted_class = predict_class(model, sample_img, list(class_mapping.keys()))
-    print(f"\n Sample prediction: {predicted_class}")
-    decision(predicted_class)
+    print(f"\nTransfer Learning Results:")
+    print(f"  Test Accuracy: {test_accuracy*100:.2f}%")
+    print(f"  Best Val Accuracy: {max(history.history['val_accuracy'])*100:.2f}%")
+    
+    # If transfer learning didn't work, try from scratch
+    if test_accuracy < 0.65:
+        print("\n" + "="*60)
+        print("Transfer learning didn't work well. Trying from scratch...")
+        print("="*60)
+        
+        model2 = create_simple_model((150, 150, 3), num_classes)
+        model2 = setup_training(model2, initial_lr=3e-4)
+        
+        history2 = train_model(
+            model2,
+            (x_train, y_train),
+            (x_val, y_val),
+            epochs=100
+        )
+        
+        test_loss2, test_accuracy2 = model2.evaluate(x_test, y_test, verbose=0)
+        print(f"\nFrom-Scratch Results:")
+        print(f"  Test Accuracy: {test_accuracy2*100:.2f}%")
+        
+        if test_accuracy2 > test_accuracy:
+            print("\n✓ From-scratch model performed better!")
+            model = model2
+            history = history2
+            test_accuracy = test_accuracy2
+    
+    print("\n" + "="*60)
+    print("FINAL RESULTS")
+    print("="*60)
+    print(f"Test Accuracy: {test_accuracy*100:.2f}%")
+    
+    if test_accuracy < 0.6:
+        print("\n❌ MODEL FAILED TO LEARN")
+        print("Possible reasons:")
+        print("  1. Images are too similar between classes")
+        print("  2. Dataset has labeling errors")
+        print("  3. Task is too difficult for this data")
+        print("\nNext steps:")
+        print("  - Manually verify labels are correct")
+        print("  - Check if images actually show camouflage")
+        print("  - Consider collecting more/better data")
+    elif test_accuracy < 0.75:
+        print("\n⚠️  MODERATE PERFORMANCE")
+        print("  - Model learned something but not great")
+        print("  - Consider collecting more data")
+    else:
+        print("\n✓ GOOD PERFORMANCE for a prototype!")
 
     return model, history, class_mapping
 
 if __name__ == '__main__':
-    main()
+    model, history, class_mapping = main()

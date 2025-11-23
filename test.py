@@ -4,11 +4,11 @@ from pathlib import Path
 import kagglehub
 
 # Load model
-model = tf.keras.models.load_model('best_gestures_model.keras')
+model = tf.keras.models.load_model('best_model.keras')
 num_classes_in_model = model.output_shape[-1]
 
 # Get dataset classes
-data_dir = kagglehub.dataset_download("aryarishabh/hand-gesture-recognition-dataset")
+data_dir = kagglehub.dataset_download("doloressamantha/camouflaged-soldier-dataset")
 train_dir = Path(data_dir) / "train"
 
 # Get the classes from INSIDE the train folder
